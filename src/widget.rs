@@ -19,8 +19,8 @@ mod windows_widget {
         BeginPaint, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
         DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
         EndPaint, FF_DONTCARE, FW_BOLD, FW_NORMAL, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ,
-        InvalidateRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor,
-        TRANSPARENT, UpdateWindow,
+        InvalidateRect, MM_ANISOTROPIC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode,
+        SetMapMode, SetTextColor, SetViewportExtEx, SetWindowExtEx, TRANSPARENT, UpdateWindow,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
@@ -31,9 +31,10 @@ mod windows_widget {
         DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW, IDC_ARROW, LoadCursorW,
         LoadIconW, MF_SEPARATOR, MF_STRING, PostQuitMessage, RegisterClassExW, SW_HIDE, SW_SHOW,
         SetForegroundWindow, SetTimer, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK,
-        WM_NCCREATE, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CAPTION,
-        WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+        TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_EXITSIZEMOVE,
+        WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
+        WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_MINIMIZEBOX,
+        WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
     };
 
     use crate::appearance::Appearance;
@@ -56,9 +57,11 @@ mod windows_widget {
     const CMD_REFRESH: u32 = 1001;
     const CMD_SETTINGS: u32 = 1002;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, HTCAPTION, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic,
-        IsWindowVisible, MF_CHECKED, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SendMessageW, SetWindowLongW, SetWindowPos, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN,
+        GWL_EXSTYLE, GWL_STYLE, GetWindowLongW, GetWindowRect, HTBOTTOM, HTBOTTOMLEFT,
+        HTBOTTOMRIGHT, HTCAPTION, HTCLIENT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT,
+        HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, MF_CHECKED, MINMAXINFO,
+        SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SendMessageW, SetWindowLongW, SetWindowPos, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN,
         WS_EX_TOPMOST, WS_POPUP,
     };
     const CMD_TOP: u32 = 1010;
@@ -73,11 +76,50 @@ mod windows_widget {
     unsafe fn visible(w: HWND) -> bool {
         IsWindowVisible(w) != 0 && IsIconic(w) == 0
     }
+
+    fn clamp_dimension(value: i64, minimum: i32, maximum: i32) -> i32 {
+        value.clamp(minimum as i64, maximum as i64) as i32
+    }
+
+    fn saved_size(prefs: &Value) -> (i32, i32) {
+        let width = prefs["width"].as_i64().map_or(BASE_WIDTH, |value| {
+            clamp_dimension(value, MIN_WIDTH, MAX_WIDTH)
+        });
+        let height = prefs["height"].as_i64().map_or(BASE_HEIGHT, |value| {
+            clamp_dimension(value, MIN_HEIGHT, MAX_HEIGHT)
+        });
+        (width, height)
+    }
+
+    unsafe fn window_size(w: HWND) -> Option<(i32, i32)> {
+        let mut rect = RECT::default();
+        if GetWindowRect(w, &mut rect) == 0 {
+            return None;
+        }
+        Some((rect.right - rect.left, rect.bottom - rect.top))
+    }
+
+    unsafe fn resize_to(w: HWND, width: i32, height: i32) {
+        let width = clamp_dimension(width as i64, MIN_WIDTH, MAX_WIDTH);
+        let height = clamp_dimension(height as i64, MIN_HEIGHT, MAX_HEIGHT);
+        SetWindowPos(
+            w,
+            std::ptr::null_mut(),
+            0,
+            0,
+            width,
+            height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        remember(w);
+        InvalidateRect(w, std::ptr::null(), 1);
+    }
+
     unsafe fn apply(w: HWND, pin: bool, no_frame: bool) {
         let style = GetWindowLongW(w, GWL_STYLE) as u32;
-        let frame = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+        let frame = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_THICKFRAME;
         let style = if no_frame {
-            (style & !frame) | WS_POPUP
+            (style & !frame) | WS_POPUP | WS_THICKFRAME
         } else {
             (style & !WS_POPUP) | frame
         };
@@ -111,6 +153,10 @@ mod windows_widget {
         prefs["topmost"] = top(w).into();
         prefs["borderless"] = bare(w).into();
         prefs["visible"] = visible(w).into();
+        if let Some((width, height)) = window_size(w) {
+            prefs["width"] = width.into();
+            prefs["height"] = height.into();
+        }
         let _ = crate::engine::save("widget.json", &prefs);
     }
     unsafe fn reveal(w: HWND) {
@@ -127,6 +173,16 @@ mod windows_widget {
     const CMD_ADD_CODEX: u32 = 3001;
     const CMD_ADD_CLAUDE: u32 = 3002;
     const CMD_ADD_ANTIGRAVITY: u32 = 3003;
+    const CMD_RESET_SIZE: u32 = 4040;
+    const CMD_SIZE_SMALL: u32 = 4041;
+    const CMD_SIZE_STANDARD: u32 = 4042;
+    const CMD_SIZE_LARGE: u32 = 4043;
+    const BASE_WIDTH: i32 = 634;
+    const BASE_HEIGHT: i32 = 490;
+    const MIN_WIDTH: i32 = 360;
+    const MIN_HEIGHT: i32 = 260;
+    const MAX_WIDTH: i32 = 4096;
+    const MAX_HEIGHT: i32 = 4096;
 
     #[derive(Clone, Default)]
     struct Limit {
@@ -387,6 +443,14 @@ mod windows_widget {
         } else {
             std::ptr::null_mut()
         };
+        // Draw against a stable logical canvas and let GDI map it to the current
+        // window size. This keeps the six-row layout and footer together while
+        // allowing the user to resize the widget freely.
+        SetMapMode(hdc, MM_ANISOTROPIC);
+        SetWindowExtEx(hdc, BASE_WIDTH, BASE_HEIGHT, std::ptr::null_mut());
+        SetViewportExtEx(hdc, w, h, std::ptr::null_mut());
+        client.right = BASE_WIDTH;
+        client.bottom = BASE_HEIGHT;
         let [r, g, b] = theme.rgb;
         let background = CreateSolidBrush(if layered { 0 } else { rgb(r, g, b) });
         FillRect(hdc, &client, background);
@@ -607,6 +671,9 @@ mod windows_widget {
             // Top-down 32-bit DIB, exactly width * 4 bytes per row.
             let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize);
             theme.composite(pixels, w as usize, h as usize);
+            // UpdateLayeredWindow consumes the DIB at physical pixel dimensions.
+            // Restore the identity mapping after the logical layout has been drawn.
+            SetMapMode(hdc, windows_sys::Win32::Graphics::Gdi::MM_TEXT);
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
@@ -694,6 +761,16 @@ mod windows_widget {
             4030,
             &["なし", "小", "中", "大"],
             RADII.iter().position(|v| *v == theme.radius).unwrap_or(99),
+        );
+        add(CMD_RESET_SIZE, "サイズを標準に戻す");
+        sub(
+            "サイズ",
+            CMD_SIZE_SMALL as usize,
+            &["小 480 × 370", "標準 634 × 490", "大 820 × 634"],
+            [(480, 370), (BASE_WIDTH, BASE_HEIGHT), (820, 634)]
+                .iter()
+                .position(|(width, height)| window_size(hwnd) == Some((*width, *height)))
+                .unwrap_or(99),
         );
         add(CMD_REFRESH, "今すぐ更新");
         add(CMD_SETTINGS, "設定ファイルを開く");
@@ -790,6 +867,10 @@ mod windows_widget {
                 apply(hwnd, top(hwnd), true);
                 remember(hwnd);
             }
+            CMD_RESET_SIZE => resize_to(hwnd, BASE_WIDTH, BASE_HEIGHT),
+            CMD_SIZE_SMALL => resize_to(hwnd, 480, 370),
+            CMD_SIZE_STANDARD => resize_to(hwnd, BASE_WIDTH, BASE_HEIGHT),
+            CMD_SIZE_LARGE => resize_to(hwnd, 820, 634),
             CMD_REFRESH => {
                 crate::refresh();
                 reload();
@@ -859,6 +940,33 @@ mod windows_widget {
         }
     }
 
+    unsafe fn resize_hit_test(hwnd: HWND, lparam: LPARAM) -> Option<isize> {
+        let x = ((lparam as i64 & 0xffff) as u16 as i16) as i32;
+        let y = (((lparam as i64 >> 16) & 0xffff) as u16 as i16) as i32;
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return None;
+        }
+        // Keep the resize target large enough to use on high-DPI displays.
+        let edge = 8;
+        let left = x < rect.left + edge;
+        let right = x >= rect.right - edge;
+        let top_edge = y < rect.top + edge;
+        let bottom = y >= rect.bottom - edge;
+        let hit = match (left, right, top_edge, bottom) {
+            (true, false, true, false) => HTTOPLEFT,
+            (false, true, true, false) => HTTOPRIGHT,
+            (true, false, false, true) => HTBOTTOMLEFT,
+            (false, true, false, true) => HTBOTTOMRIGHT,
+            (true, false, false, false) => HTLEFT,
+            (false, true, false, false) => HTRIGHT,
+            (false, false, true, false) => HTTOP,
+            (false, false, false, true) => HTBOTTOM,
+            _ => return None,
+        };
+        Some(hit as isize)
+    }
+
     unsafe extern "system" fn wnd_proc(
         hwnd: HWND,
         message: u32,
@@ -867,6 +975,22 @@ mod windows_widget {
     ) -> isize {
         match message {
             WM_NCCREATE => DefWindowProcW(hwnd, message, wparam, lparam),
+            WM_NCCALCSIZE if bare(hwnd) => 0,
+            WM_GETMINMAXINFO => {
+                let info = &mut *(lparam as *mut MINMAXINFO);
+                info.ptMinTrackSize.x = MIN_WIDTH;
+                info.ptMinTrackSize.y = MIN_HEIGHT;
+                info.ptMaxTrackSize.x = MAX_WIDTH;
+                info.ptMaxTrackSize.y = MAX_HEIGHT;
+                0
+            }
+            WM_NCHITTEST => resize_hit_test(hwnd, lparam).unwrap_or_else(|| {
+                if bare(hwnd) {
+                    HTCLIENT as isize
+                } else {
+                    DefWindowProcW(hwnd, message, wparam, lparam)
+                }
+            }),
             WM_PAINT => {
                 paint(hwnd);
                 0
@@ -876,6 +1000,11 @@ mod windows_widget {
                     reload();
                     InvalidateRect(hwnd, std::ptr::null(), 1);
                 }
+                0
+            }
+            WM_EXITSIZEMOVE => {
+                remember(hwnd);
+                InvalidateRect(hwnd, std::ptr::null(), 1);
                 0
             }
             WM_COMMAND => {
@@ -934,6 +1063,8 @@ mod windows_widget {
                 hIconSm: LoadIconW(GetModuleHandleW(std::ptr::null()), 101usize as *const u16),
             };
             RegisterClassExW(&wc);
+            let prefs = crate::engine::read("widget.json");
+            let (width, height) = saved_size(&prefs);
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 class.as_ptr(),
@@ -941,8 +1072,8 @@ mod windows_widget {
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                 120,
                 120,
-                634,
-                490,
+                width,
+                height,
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
                 instance,
@@ -953,18 +1084,44 @@ mod windows_widget {
             }
             SetTimer(hwnd, TIMER_ID, 10_000, None);
             tray_add(hwnd);
-            let pref = crate::engine::read("widget.json");
-            apply(hwnd, pref["topmost"] == true, pref["borderless"] != false);
+
             ShowWindow(hwnd, SW_HIDE);
-            if pref["visible"] != false {
+            if prefs["visible"] != false {
                 ShowWindow(hwnd, SW_SHOW);
             }
+            apply(hwnd, prefs["topmost"] == true, prefs["borderless"] != false);
             UpdateWindow(hwnd);
             let mut message = windows_sys::Win32::UI::WindowsAndMessaging::MSG::default();
             while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use serde_json::json;
+
+        #[test]
+        fn resize_dimensions_are_clamped_to_safe_bounds() {
+            assert_eq!(clamp_dimension(-1, MIN_WIDTH, MAX_WIDTH), MIN_WIDTH);
+            assert_eq!(clamp_dimension(99999, MIN_WIDTH, MAX_WIDTH), MAX_WIDTH);
+            assert_eq!(clamp_dimension(512, MIN_WIDTH, MAX_WIDTH), 512);
+        }
+
+        #[test]
+        fn saved_size_uses_defaults_and_clamps_invalid_preferences() {
+            assert_eq!(saved_size(&json!({})), (BASE_WIDTH, BASE_HEIGHT));
+            assert_eq!(
+                saved_size(&json!({"width": 320, "height": 99999})),
+                (MIN_WIDTH, MAX_HEIGHT)
+            );
+            assert_eq!(
+                saved_size(&json!({"width": 720, "height": 540})),
+                (720, 540)
+            );
         }
     }
 }
