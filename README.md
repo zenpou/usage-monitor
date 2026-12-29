@@ -1,6 +1,12 @@
 # Usage Monitor
 
-Windows x64 用の Rust 製デスクトップウィジェット。Codex、Claude、Antigravity の使用率とリセットまでの時間を表示します。Rainmeter は不要です。各サービスの非公式クライアントです。
+Usage Monitor は、Codex・Claude・Antigravity の利用枠を Windows デスクトップにまとめて表示する非公式ウィジェットです。アカウントごとに、5時間枠と週間枠の使用率、リセットまでの残り時間を確認できます。
+
+## ダウンロード（Windows x64）
+
+[最新版の ZIP をダウンロード](https://github.com/zenpou/usage-monitor/releases/latest/download/usage-monitor-windows-x64.zip) して展開してください。インストールは不要です。実行ファイルは未署名です。[リリース一覧](https://github.com/zenpou/usage-monitor/releases) には SHA-256 チェックサムもあります。
+
+表示を試すだけならログインは不要です。実際の使用率を取得するには、利用するサービスの公式 CLI が必要です。対応バージョンは「取得条件」をご確認ください。
 
 ## はじめに
 

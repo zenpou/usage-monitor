@@ -1,0 +1,40 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify version, test and build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          if ($env:GITHUB_REF_NAME -cne "v$($package.version)") { throw 'Tag must match Cargo.toml' }
+          cargo test --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package portable app
+        shell: pwsh
+        run: |
+          $zip = 'usage-monitor-windows-x64.zip'
+          Compress-Archive -Path target/release/usage-monitor.exe,README.md -DestinationPath $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $zip" | Set-Content "$zip.sha256" -Encoding ascii
+      - name: Publish GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag --verify-tag --title "Usage Monitor $tag" --notes "Windows x64 用ポータブル版です。usage-monitor-windows-x64.zip を展開し、usage-monitor.exe を起動してください。実行ファイルは未署名です。利用枠の取得には各サービスの公式 CLI が必要です。" usage-monitor-windows-x64.zip usage-monitor-windows-x64.zip.sha256
