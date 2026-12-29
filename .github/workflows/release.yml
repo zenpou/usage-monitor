@@ -1,5 +1,11 @@
 name: Windows release
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release
+        required: true
+        type: string
   push:
     tags: ['v*.*.*']
 
@@ -8,18 +14,21 @@ permissions:
 
 jobs:
   release:
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
       - name: Verify version, test and build
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
-          if ($env:GITHUB_REF_NAME -cne "v$($package.version)") { throw 'Tag must match Cargo.toml' }
+          if ($env:RELEASE_TAG -cne "v$($package.version)") { throw 'Tag must match Cargo.toml' }
           cargo test --release --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cargo build --release --locked
@@ -36,5 +45,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           gh release create $tag --verify-tag --title "Usage Monitor $tag" --notes "Windows x64 用ポータブル版です。usage-monitor-windows-x64.zip を展開し、usage-monitor.exe を起動してください。実行ファイルは未署名です。利用枠の取得には各サービスの公式 CLI が必要です。" usage-monitor-windows-x64.zip usage-monitor-windows-x64.zip.sha256
