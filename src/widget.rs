@@ -33,8 +33,8 @@ mod windows_widget {
         SetForegroundWindow, SetTimer, ShowWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
         TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_EXITSIZEMOVE,
         WM_GETMINMAXINFO, WM_LBUTTONDBLCLK, WM_NCCALCSIZE, WM_NCCREATE, WM_NCHITTEST, WM_PAINT,
-        WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CAPTION, WS_EX_TOOLWINDOW, WS_MINIMIZEBOX,
-        WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
+        WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSEXW, WS_CAPTION, WS_EX_APPWINDOW,
+        WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
     };
 
     use crate::appearance::Appearance;
@@ -64,6 +64,42 @@ mod windows_widget {
         SendMessageW, SetWindowLongW, SetWindowPos, WM_LBUTTONDOWN, WM_NCLBUTTONDOWN,
         WS_EX_TOPMOST, WS_POPUP,
     };
+    const CMD_SWITCHER: u32 = 1013;
+    fn switcher_style(ex: u32, enabled: bool) -> u32 {
+        (ex & !(WS_EX_APPWINDOW | WS_EX_TOOLWINDOW))
+            | if enabled {
+                WS_EX_APPWINDOW
+            } else {
+                WS_EX_TOOLWINDOW
+            }
+    }
+    unsafe fn in_switcher(w: HWND) -> bool {
+        GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_APPWINDOW != 0
+    }
+    unsafe fn toggle_switcher(w: HWND) {
+        let show = IsWindowVisible(w) != 0;
+        let enabled = !in_switcher(w);
+        // Let Explorer remove the old taskbar entry before changing styles.
+        if show {
+            ShowWindow(w, SW_HIDE);
+        }
+        let ex = GetWindowLongW(w, GWL_EXSTYLE) as u32;
+        SetWindowLongW(w, GWL_EXSTYLE, switcher_style(ex, enabled) as i32);
+        SetWindowPos(
+            w,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        if show {
+            ShowWindow(w, SW_SHOW);
+        }
+        InvalidateRect(w, std::ptr::null(), 1);
+        remember(w);
+    }
     const CMD_TOP: u32 = 1010;
     const CMD_FRAME: u32 = 1011;
     const CMD_SHOW: u32 = 1012;
@@ -150,6 +186,7 @@ mod windows_widget {
         if !prefs.is_object() {
             prefs = serde_json::json!({});
         }
+        prefs["show_in_alt_tab"] = in_switcher(w).into();
         prefs["topmost"] = top(w).into();
         prefs["borderless"] = bare(w).into();
         prefs["visible"] = visible(w).into();
@@ -785,6 +822,11 @@ mod windows_widget {
         for (id, label, on) in [
             (CMD_FRAME, "ウィジェットモード（枠なし）", bare(hwnd)),
             (CMD_TOP, "常に最前面", top(hwnd)),
+            (
+                CMD_SWITCHER,
+                "Alt+Tab とタスクバーに表示",
+                in_switcher(hwnd),
+            ),
         ] {
             AppendMenuW(
                 popup,
@@ -888,6 +930,7 @@ mod windows_widget {
                 }
             }
             CMD_SHOW => reveal(hwnd),
+            CMD_SWITCHER => toggle_switcher(hwnd),
             CMD_TOP | CMD_FRAME => {
                 apply(
                     hwnd,
@@ -1066,7 +1109,7 @@ mod windows_widget {
             let prefs = crate::engine::read("widget.json");
             let (width, height) = saved_size(&prefs);
             let hwnd = CreateWindowExW(
-                WS_EX_TOOLWINDOW,
+                switcher_style(0, prefs["show_in_alt_tab"] == true),
                 class.as_ptr(),
                 window_title.as_ptr(),
                 WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
@@ -1103,6 +1146,20 @@ mod windows_widget {
     mod tests {
         use super::*;
         use serde_json::json;
+
+        #[test]
+        fn switcher_preserves_layering_and_pinning() {
+            for flags in [
+                0,
+                WS_EX_LAYERED,
+                WS_EX_TOPMOST,
+                WS_EX_LAYERED | WS_EX_TOPMOST,
+            ] {
+                let on = switcher_style(flags | WS_EX_TOOLWINDOW, true);
+                assert_eq!(on, flags | WS_EX_APPWINDOW);
+                assert_eq!(switcher_style(on, false), flags | WS_EX_TOOLWINDOW);
+            }
+        }
 
         #[test]
         fn resize_dimensions_are_clamped_to_safe_bounds() {
