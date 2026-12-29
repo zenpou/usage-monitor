@@ -35,6 +35,49 @@ Usage Monitor は、Codex・Claude・Antigravity の利用枠を Windows デス�
 
 通常は5分間隔。accounts.json の interval_seconds で変更できます。API は既定で無効です。api を true にして再起動すると 127.0.0.1:17842 で待ち受けます。GET /api/v1/usage、/api/v1/accounts、/api/v1/health には Authorization: Bearer <api.key の内容> が必要です。キーをスキンに埋め込まず、Rainmeter では usage.json の読み取りを推奨します。表示名には個人情報を含めないでください。
 
+## Rainmeter で使用率を表示する
+
+Rainmeter をお使いの場合は、スキンを設定すると、時計やシステム情報の横にも利用枠を表示できます。Usage Monitor を起動したまま、スキンから `%LOCALAPPDATA%\UsageMonitorPublic\usage.json` を読み取ります。API の有効化や認証情報のコピーは不要です。
+
+以下は最初の Codex アカウントの5時間枠を表示する例です。Rainmeter のスキンフォルダーに `UsageMonitor\UsageMonitor.ini` を作成して以下を保存し、Rainmeter の「すべて再読み込み」後にスキンを読み込んでください。
+
+~~~ini
+[Rainmeter]
+Update=1000
+OnRefreshAction=[!CommandMeasure MeasureUsage "Run"]
+
+[MeasureUsage]
+Measure=Plugin
+Plugin=RunCommand
+Program=powershell.exe
+Parameter=-NoProfile -NonInteractive -Command "try { $ErrorActionPreference='Stop'; $rows=Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'UsageMonitorPublic\usage.json') -Raw -Encoding UTF8 | ConvertFrom-Json; $row=$rows | Where-Object { $_.id -eq 'codex' } | Select-Object -First 1; $w=$row.five_hour; $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds(); if ($null -eq $w.used -or ($w.reset -and $w.reset -le $now)) { throw 'missing' }; [Console]::Write([string]$w.used+'%') } catch { [Console]::Write('--') }"
+State=Hide
+OutputType=ANSI
+Timeout=5000
+
+[MeasureTimer]
+Measure=Calc
+Formula=Counter
+UpdateDivider=60
+OnUpdateAction=[!CommandMeasure MeasureUsage "Run"]
+
+[MeterUsage]
+Meter=String
+MeasureName=MeasureUsage
+Text=Codex 5h   %1
+FontSize=14
+FontColor=255,255,255
+SolidColor=20,28,44,210
+Padding=12,6,12,6
+AntiAlias=1
+~~~
+
+この例は約1分ごとに保存済みの値を読みます。取得できない枠やリセット時刻を過ぎた枠は `--` と表示します。アプリを終了するとファイルの更新も止まります。
+
+- 他のアカウントは `'codex'` を accounts.json の対象の id に変更し、Text も合わせて変更します。
+- 週間枠は `$row.five_hour` を `$row.seven_day` に変更します。各枠の used は使用率（%）、reset はリセット予定時刻（Unix 秒）です。
+- Antigravity は同じ id に複数の行があるため、条件を `$_.id -eq 'agy' -and $_.group -eq 'gemini'` などに変更します。Claude/GPT 枠の group は `third` です。
+
 ## ビルド
 
 Rust 1.90 以降の MSVC ツールチェーン、Visual Studio C++ Build Tools、Windows SDK を使用します。
