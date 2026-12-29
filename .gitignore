@@ -1,0 +1,15 @@
+/target/
+/profiles/
+/imports/
+*.exe
+*.pdb
+*.key
+*.new
+*.log
+.env*
+accounts.json
+usage.json
+widget.json
+instance.lock
+auth.json
+.credentials.json

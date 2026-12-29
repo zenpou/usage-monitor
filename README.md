@@ -1,0 +1,41 @@
+# Usage Monitor
+
+Windows x64 用の Rust 製デスクトップウィジェット。Codex、Claude、Antigravity の使用率とリセットまでの時間を表示します。Rainmeter は不要です。各サービスの非公式クライアントです。
+
+## はじめに
+
+1. usage-monitor.exe を起動します。初回は空です。架空データで表示を試すには PowerShell から `.\usage-monitor.exe --demo` を実行します。
+2. 右クリックでアカウントを追加します。設定ファイルで name を変更できます。id はログイン先の識別に使うため変更しないでください。
+3. Codex と Claude は右クリックから各アカウントにログインします。ブラウザーで選択した契約を確認してください。同じ契約を複数回登録すると同じ利用率になります。
+4. 最前面表示、背景色、不透明度、角丸は右クリックから変更できます。透明表示には枠なしを使ってください。背景が透明な場合は文字の上で操作します。
+
+## 取得条件
+
+公式 CLI を別途インストールしてください。必要なら環境変数 USAGE_MONITOR_CODEX_EXE、USAGE_MONITOR_CLAUDE_EXE、USAGE_MONITOR_AGY_EXE に信頼できる実行ファイルの絶対パスを設定します。
+
+- Codex は app-server の account/rateLimits/read を使用します。
+- Claude Pro / Max は Claude Code 2.1.312 の /usage に限定しています。ターン数・費用・トークンがゼロと報告された応答だけを採用します。将来の課金条件を保証するものではありません。英語の出力形式やタイムゾーンによってリセット時刻を取得できない場合があります。
+- Antigravity は agy 1.5.22 以降の usage --json を使用します。自動取得は現在の CLI アカウントのみです。追加分は imports/agy2.json などを外部から用意します。at は取得時点の Unix 秒で、1時間以内のものだけを読みます。
+
+~~~json
+{"at":1700000000,"gemini":{"five_hour":{"used":24,"reset":1700003600},"seven_day":{"used":31,"reset":1700086400}},"third":{}}
+~~~
+
+端末ごとのログの合計ではなく、各 CLI が返す契約の値を表示します。取得不能は未使用を意味しません。
+
+## 保存先とローカル連携
+
+%LOCALAPPDATA%\UsageMonitorPublic 配下に accounts.json、widget.json、usage.json と profiles を保存します。profiles は CLI 認証情報を含むことがあります。このディレクトリを共有・コミットしないでください。登録行を消しても認証データは残ります。CLI は各提供元と通信します。
+
+通常は5分間隔。accounts.json の interval_seconds で変更できます。API は既定で無効です。api を true にして再起動すると 127.0.0.1:17842 で待ち受けます。GET /api/v1/usage、/api/v1/accounts、/api/v1/health には Authorization: Bearer <api.key の内容> が必要です。キーをスキンに埋め込まず、Rainmeter では usage.json の読み取りを推奨します。表示名には個人情報を含めないでください。
+
+## ビルド
+
+Rust 1.90 以降の MSVC ツールチェーン、Visual Studio C++ Build Tools、Windows SDK を使用します。
+
+~~~powershell
+cargo test --locked
+cargo build --release --locked
+~~~
+
+配布前にビルドパスの埋め込み、アイコンと依存ライブラリの権利・配布条件を確認してください。macOS 版は未実装です。
