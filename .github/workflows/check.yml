@@ -1,0 +1,43 @@
+name: Check
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: cargo test --release --locked
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: cargo test --release --locked
+      - run: sh scripts/bundle_macos.sh
+      - name: Start the demo and take a screenshot
+        run: |
+          "target/bundle/Usage Monitor.app/Contents/MacOS/usage-monitor" --demo &
+          pid=$!
+          sleep 5
+          screencapture -x demo.png || true
+          kill -0 $pid
+          kill $pid
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos
+          path: |
+            demo.png
+            usage-monitor-macos-universal.zip
+          retention-days: 7
