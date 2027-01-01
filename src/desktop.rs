@@ -1,14 +1,20 @@
 #![windows_subsystem = "windows"]
+#[cfg_attr(not(windows), allow(dead_code))]
 mod appearance;
 mod codex;
 mod engine;
+#[cfg_attr(windows, path = "platform_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "platform_macos.rs")]
+mod platform;
+mod view;
+#[cfg_attr(windows, path = "widget_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "widget_macos.rs")]
 mod widget;
 use engine::{now, profile_dir, read, save};
 use serde_json::{Value as V, json};
 use std::{
     env, fs,
     io::{Read, Write},
-    os::windows::process::CommandExt,
     path::PathBuf,
     process::Command,
     sync::{
@@ -70,11 +76,15 @@ fn settings() {
     if DEMO.load(Ordering::Relaxed) {
         return;
     }
-    let _ = Command::new(
-        PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32/notepad.exe"),
-    )
-    .arg(CONFIG)
-    .spawn();
+    platform::open_text(CONFIG);
+}
+fn toggle_autostart() {
+    if DEMO.load(Ordering::Relaxed) {
+        return;
+    }
+    if !platform::set_autostart(!platform::autostart()) {
+        platform::message(platform::AUTOSTART_FAILED, false);
+    }
 }
 fn add(p: &str) {
     if DEMO.load(Ordering::Relaxed) {
@@ -110,7 +120,6 @@ fn add(p: &str) {
     }
 }
 fn login_result(ok: bool, device: bool, id: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::*;
     let info = if ok {
         "公式CLIの認証が完了しました。利用枠を再取得します。"
     } else if device {
@@ -118,21 +127,7 @@ fn login_result(ok: bool, device: bool, id: &str) {
     } else {
         "ログインが完了しませんでした。認証画面を閉じた場合は再度お試しください。"
     };
-    let message: Vec<u16> = format!("{id}\n{info}").encode_utf16().chain([0]).collect();
-    let title: Vec<u16> = "Usage Monitor".encode_utf16().chain([0]).collect();
-    unsafe {
-        MessageBoxW(
-            std::ptr::null_mut(),
-            message.as_ptr(),
-            title.as_ptr(),
-            MB_OK
-                | if ok {
-                    MB_ICONINFORMATION
-                } else {
-                    MB_ICONWARNING
-                },
-        );
-    }
+    platform::message(&format!("{id}\n{info}"), ok);
 }
 fn login(id: &str, device: bool) {
     if DEMO.load(Ordering::Relaxed) {
@@ -149,9 +144,19 @@ fn login(id: &str, device: bool) {
     let id = id.to_owned();
     thread::spawn(move || {
         let dir = env::current_dir().unwrap().join("profiles").join(&id);
-        let Some(exe) = engine::cli(p) else {
+        let exe = if p == "claude" {
+            engine::claude_cli::find().ok().map(|(exe, _)| exe)
+        } else {
+            engine::cli(p)
+        };
+        let Some(exe) = exe else {
             LOGIN.store(false, Ordering::SeqCst);
-            login_result(false, device, &id);
+            platform::message(
+                &format!(
+                    "{id}\n対応する公式CLIが見つかりません。インストールまたは更新してから、もう一度お試しください。"
+                ),
+                false,
+            );
             return;
         };
         let (key, args) = if p == "codex" {
@@ -166,7 +171,8 @@ fn login(id: &str, device: bool) {
         } else {
             ("CLAUDE_CONFIG_DIR", vec!["auth", "login"])
         };
-        let mut cmd = Command::new(exe);
+        let mut cmd = Command::new(&exe);
+        platform::prepare(&mut cmd, &exe);
         for k in [
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_BASE_URL",
@@ -178,13 +184,9 @@ fn login(id: &str, device: bool) {
         ] {
             cmd.env_remove(k);
         }
+        cmd.env(key, &dir).args(args);
         let ok = fs::create_dir_all(&dir).is_ok()
-            && cmd
-                .creation_flags(0x10)
-                .env(key, &dir)
-                .args(args)
-                .status()
-                .is_ok_and(|s| s.success())
+            && platform::run_login(cmd)
             && fs::write(dir.join("ready"), []).is_ok();
         LOGIN.store(false, Ordering::SeqCst);
         refresh();
@@ -197,6 +199,7 @@ fn collect(a: &V) -> Vec<V> {
     let profile = (p != "agy" || id != p).then_some(id);
     let name = a["name"].as_str().unwrap();
     let pending = profile.is_some() && profile_dir(id).is_none();
+    let mut failure = "error";
     let values = match p {
         "agy" if profile.is_none() => engine::google(),
         "agy" => {
@@ -221,7 +224,9 @@ fn collect(a: &V) -> Vec<V> {
         }
         _ if pending => None,
         "codex" => engine::codex(profile),
-        _ => engine::claude_cli::fetch_profile(profile, a["plan"].as_str()),
+        _ => engine::claude_cli::fetch_profile(profile, a["plan"].as_str())
+            .map_err(|e| failure = e)
+            .ok(),
     }
     .unwrap_or(V::Null);
     let mut out = vec![];
@@ -236,7 +241,7 @@ fn collect(a: &V) -> Vec<V> {
             values[group].clone()
         };
         if !v.is_object() {
-            v = json!({"source":if p=="agy"&&id!="agy"{"import_wait"}else if pending{"login"}else{"error"}})
+            v = json!({"source":if p=="agy"&&id!="agy"{"import_wait"}else if pending{"login"}else{failure}})
         }
         v["name"] = json!(format!("{name}{suffix}"));
         v["provider"] = json!(p);
@@ -384,14 +389,14 @@ fn main() -> std::io::Result<()> {
     let dir = if demo {
         env::temp_dir().join(format!("UsageMonitorDemo-{}", std::process::id()))
     } else {
-        PathBuf::from(env::var_os("LOCALAPPDATA").ok_or(std::io::ErrorKind::NotFound)?)
-            .join("UsageMonitorPublic")
+        platform::data_dir().ok_or(std::io::ErrorKind::NotFound)?
     };
     if demo {
         fs::create_dir(&dir)?;
     } else {
         fs::create_dir_all(&dir)?;
     }
+    platform::protect(&dir);
     env::set_current_dir(&dir)?;
     if demo {
         DEMO.store(true, Ordering::Relaxed);
@@ -419,18 +424,7 @@ fn main() -> std::io::Result<()> {
         .open("instance.lock")?;
     if lock.try_lock().is_err() {
         if !once {
-            use windows_sys::Win32::UI::WindowsAndMessaging::*;
-            let class: Vec<u16> = "UsageMonitorPublicWindow"
-                .encode_utf16()
-                .chain([0])
-                .collect();
-            unsafe {
-                let w = FindWindowW(class.as_ptr(), std::ptr::null());
-                if !w.is_null() {
-                    PostMessageW(w, WM_COMMAND, 1012, 0);
-                    SetForegroundWindow(w);
-                }
-            }
+            platform::show_running_instance();
         }
         return Ok(());
     }
@@ -442,6 +436,7 @@ fn main() -> std::io::Result<()> {
         cycle(true);
         return Ok(());
     }
+    platform::repair_autostart();
     if read(CONFIG)["api"] == true {
         thread::spawn(api);
     }

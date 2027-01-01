@@ -13,3 +13,7 @@ widget.json
 instance.lock
 auth.json
 .credentials.json
+*.zip
+claude-blocked.json
+login.command
+login.status

@@ -23,6 +23,11 @@ const KEY_BACKGROUND: &str = "background";
 const KEY_OPACITY: &str = "opacity";
 const KEY_RADIUS: &str = "radius";
 
+/// Choices offered by the widget menus.
+pub const COLORS: [[u8; 3]; 4] = [[17, 23, 31], [12, 35, 62], [22, 49, 44], [54, 33, 63]];
+pub const OPACITY: [u8; 6] = [100, 92, 80, 60, 35, 0];
+pub const RADII: [u32; 4] = [0, 10, 20, 32];
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Appearance {
     pub rgb: [u8; 3],

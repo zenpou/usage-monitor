@@ -6,14 +6,9 @@
 //! or log contents.  The four hooks used below are supplied by `main.rs`:
 //! `snapshot`, `refresh`, `settings`, `login`, and `add`.
 
-#[cfg(not(windows))]
-pub fn show() {}
-
-#[cfg(windows)]
 mod windows_widget {
     use serde_json::Value;
     use std::sync::{Mutex, OnceLock};
-    use std::time::{SystemTime, UNIX_EPOCH};
     use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
@@ -37,7 +32,8 @@ mod windows_widget {
         WS_EX_TOOLWINDOW, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_THICKFRAME,
     };
 
-    use crate::appearance::Appearance;
+    use crate::appearance::{Appearance, COLORS, OPACITY, RADII};
+    use crate::view::{FIVE_HOURS, Row, WEEK, elapsed, remaining, until, used};
     use windows_sys::Win32::{
         Foundation::SIZE,
         Graphics::Gdi::{
@@ -46,9 +42,6 @@ mod windows_widget {
         },
         UI::WindowsAndMessaging::{MF_POPUP, ULW_ALPHA, UpdateLayeredWindow, WS_EX_LAYERED},
     };
-    const COLORS: [[u8; 3]; 4] = [[17, 23, 31], [12, 35, 62], [22, 49, 44], [54, 33, 63]];
-    const OPACITY: [u8; 6] = [100, 92, 80, 60, 35, 0];
-    const RADII: [u32; 4] = [0, 10, 20, 32];
     const CLASS_NAME: &str = "UsageMonitorPublicWindow";
     const TITLE: &str = "Usage Monitor Public";
     const TIMER_ID: usize = 17;
@@ -100,6 +93,7 @@ mod windows_widget {
         InvalidateRect(w, std::ptr::null(), 1);
         remember(w);
     }
+    const CMD_AUTOSTART: u32 = 1014;
     const CMD_TOP: u32 = 1010;
     const CMD_FRAME: u32 = 1011;
     const CMD_SHOW: u32 = 1012;
@@ -221,23 +215,6 @@ mod windows_widget {
     const MAX_WIDTH: i32 = 4096;
     const MAX_HEIGHT: i32 = 4096;
 
-    #[derive(Clone, Default)]
-    struct Limit {
-        used: Option<i64>,
-        reset: Option<i64>,
-    }
-
-    #[derive(Clone, Default)]
-    struct Row {
-        id: String,
-        provider: String,
-        name: String,
-        five_hour: Limit,
-        seven_day: Limit,
-        source: String,
-        at: i64,
-    }
-
     #[derive(Default)]
     struct AppState {
         rows: Vec<Row>,
@@ -250,77 +227,14 @@ mod windows_widget {
         STATE.get_or_init(|| Mutex::new(AppState::default()))
     }
 
-    fn now() -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs() as i64)
-            .unwrap_or(0)
-    }
-
     fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    fn text(value: &Value) -> String {
-        value.as_str().unwrap_or_default().to_string()
-    }
-
-    fn integer(value: &Value) -> Option<i64> {
-        value
-            .as_i64()
-            .or_else(|| value.as_f64().map(|n| n.round() as i64))
-    }
-
-    fn limit(value: &Value) -> Limit {
-        Limit {
-            used: integer(&value["used"]),
-            reset: integer(&value["reset"]),
-        }
-    }
-
-    fn rows_from_snapshot(snapshot: &Value) -> Vec<Row> {
-        let source = snapshot
-            .as_array()
-            .cloned()
-            .or_else(|| snapshot.get("accounts").and_then(Value::as_array).cloned())
-            .unwrap_or_default();
-        source
-            .into_iter()
-            .filter_map(|item| {
-                let id = text(&item["id"]);
-                if id.is_empty() {
-                    return None;
-                }
-                let provider = text(&item["provider"]);
-                let name = {
-                    let explicit = text(&item["name"]);
-                    if explicit.is_empty() {
-                        if provider.is_empty() {
-                            id.clone()
-                        } else {
-                            provider.clone()
-                        }
-                    } else {
-                        explicit
-                    }
-                };
-                Some(Row {
-                    id,
-                    provider,
-                    name,
-                    five_hour: limit(&item["five_hour"]),
-                    seven_day: limit(&item["seven_day"]),
-                    source: text(&item["source"]),
-                    at: item["at"].as_i64().unwrap_or(0),
-                })
-            })
-            .collect()
     }
 
     /// Re-read the public usage snapshot.  Provider refreshes run in the
     /// collector, so the widget has no path to credentials.
     pub fn reload() {
-        let rows = rows_from_snapshot(&crate::snapshot());
+        let rows = crate::view::rows(&crate::snapshot());
         if let Ok(mut app) = state().lock() {
             app.rows = rows;
             let pages = (app.rows.len() + 5) / 6;
@@ -402,30 +316,6 @@ mod windows_widget {
             FillRect(hdc, &full, foreground);
             DeleteObject(foreground as HGDIOBJ);
         }
-    }
-
-    fn remaining(reset: Option<i64>) -> String {
-        let Some(reset) = reset else {
-            return "—".to_string();
-        };
-        let seconds = reset - now();
-        if seconds <= 0 {
-            return "更新待ち".to_string();
-        }
-        let minutes = (seconds + 59) / 60;
-        if minutes >= 24 * 60 {
-            return format!("{}日{}h", minutes / (24 * 60), (minutes / 60) % 24);
-        }
-        if minutes >= 60 {
-            return format!("{}h{:02}m", minutes / 60, minutes % 60);
-        }
-        format!("{}分", minutes)
-    }
-
-    fn used(value: Option<i64>) -> String {
-        value
-            .map(|number| format!("{number}%"))
-            .unwrap_or_else(|| "—".to_string())
     }
 
     unsafe fn paint(hwnd: HWND) {
@@ -574,14 +464,10 @@ mod windows_widget {
                 true,
             );
         }
-        let mut y = 86;
+        let mut y = 80;
         for row in visible {
-            let color = match row.provider.to_ascii_lowercase().as_str() {
-                "codex" => rgb(114, 204, 255),
-                "claude" => rgb(255, 176, 132),
-                "antigravity" | "agy" => rgb(124, 225, 191),
-                _ => rgb(190, 188, 255),
-            };
+            let [r, g, b] = row.color();
+            let color = rgb(r, g, b);
             let mut name = RECT {
                 left: 24,
                 top: y,
@@ -595,22 +481,8 @@ mod windows_widget {
                 right: 208,
                 bottom: y + 42,
             };
-            let hint = match row.source.as_str() {
-                "login" => "未接続 · 右クリックで認証".to_owned(),
-                "error" => "取得できません".into(),
-                "import_wait" => "JSON 待ち".into(),
-                _ if row.at > 0 => format!("{}分前  更新", (now() - row.at).max(0) / 60),
-                _ => "確認中".into(),
-            };
-            let source_label = hint.as_str();
-            draw_text(
-                hdc,
-                source_label,
-                &mut source_rect,
-                12,
-                rgb(143, 157, 174),
-                false,
-            );
+            let hint = row.hint();
+            draw_text(hdc, &hint, &mut source_rect, 12, rgb(143, 157, 174), false);
             let mut five = RECT {
                 left: 224,
                 top: y,
@@ -676,7 +548,37 @@ mod windows_widget {
                 row.seven_day.used,
                 color,
             );
-            y += 51;
+            for (left, right, width, reset, window) in [
+                (224, 410, 167, row.five_hour.reset, FIVE_HOURS),
+                (
+                    416,
+                    client.right - 24,
+                    client.right - 24 - 416,
+                    row.seven_day.reset,
+                    WEEK,
+                ),
+            ] {
+                if let Some(share) = elapsed(reset, window) {
+                    let x = left + ((width - 2) as f64 * share).round() as i32;
+                    let marker = RECT {
+                        left: x,
+                        top: y + 24,
+                        right: x + 2,
+                        bottom: y + 38,
+                    };
+                    let brush = CreateSolidBrush(rgb(255, 255, 255));
+                    FillRect(hdc, &marker, brush);
+                    DeleteObject(brush as HGDIOBJ);
+                }
+                let mut rect = RECT {
+                    left,
+                    top: y + 35,
+                    right,
+                    bottom: y + 53,
+                };
+                draw_text(hdc, &until(reset), &mut rect, 12, rgb(153, 170, 190), false);
+            }
+            y += 61;
         }
         let total_pages = (rows.len() + 5) / 6;
         let mut footer = RECT {
@@ -827,6 +729,11 @@ mod windows_widget {
                 "Alt+Tab とタスクバーに表示",
                 in_switcher(hwnd),
             ),
+            (
+                CMD_AUTOSTART,
+                "Windows の起動時に自動起動",
+                crate::platform::autostart(),
+            ),
         ] {
             AppendMenuW(
                 popup,
@@ -930,6 +837,7 @@ mod windows_widget {
                 }
             }
             CMD_SHOW => reveal(hwnd),
+            CMD_AUTOSTART => crate::toggle_autostart(),
             CMD_SWITCHER => toggle_switcher(hwnd),
             CMD_TOP | CMD_FRAME => {
                 apply(
@@ -1183,5 +1091,4 @@ mod windows_widget {
     }
 }
 
-#[cfg(windows)]
 pub use windows_widget::show;

@@ -70,6 +70,7 @@ pub fn fetch(exe: &Path, home: &Path) -> Option<Value> {
     let deadline = Instant::now() + TIMEOUT;
 
     let mut cmd = Command::new(exe);
+    crate::platform::prepare(&mut cmd, exe);
     cmd.arg("app-server")
         .current_dir(home)
         .stdin(Stdio::piped())

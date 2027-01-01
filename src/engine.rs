@@ -1,5 +1,6 @@
 #[path = "claude_cli.rs"]
 pub mod claude_cli;
+use crate::platform;
 use serde_json::{Value as V, json};
 use std::{
     env, fs,
@@ -27,39 +28,37 @@ pub fn save(file: &str, v: &V) -> io::Result<()> {
     fs::rename(tmp, file)
 }
 pub fn run(path: PathBuf, args: &[&str], seconds: u64) -> Option<String> {
-    run_profile(path, args, seconds, None)
+    run_profile(path, args, seconds, None).and_then(|(ok, out)| ok.then_some(out))
 }
 pub fn profile_dir(name: &str) -> Option<PathBuf> {
     let d = env::current_dir().ok()?.join("profiles").join(name);
     d.join("ready").is_file().then_some(d)
 }
 pub fn cli(p: &str) -> Option<PathBuf> {
-    let app = PathBuf::from(env::var_os("APPDATA")?);
-    let local = PathBuf::from(env::var_os("LOCALAPPDATA")?);
-    let user = PathBuf::from(env::var_os("USERPROFILE")?);
+    clis(p)?.into_iter().next()
+}
+/// Every installed copy, in order of preference. An explicit override is the only entry.
+pub fn clis(p: &str) -> Option<Vec<PathBuf>> {
     let override_path = env::var_os(format!("USAGE_MONITOR_{}_EXE", p.to_ascii_uppercase()));
-    let candidates=match p{
- "codex"=>vec![app.join("npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe"),user.join(".local/bin/codex.exe")],
- "claude"=>vec![user.join(".local/bin/claude.exe"),app.join("npm/node_modules/@anthropic-ai/claude-code/bin/claude.exe")],
- "agy"=>vec![local.join("agy/bin/agy.exe")],_=>return None};
     if let Some(o) = override_path {
         let path = PathBuf::from(o);
-        return (path.is_absolute()
-            && path.is_file()
-            && path.extension()?.eq_ignore_ascii_case("exe"))
-        .then_some(path);
+        return (path.is_absolute() && platform::is_executable(&path)).then_some(vec![path]);
     }
-    candidates
-        .into_iter()
-        .find(|x| x.is_absolute() && x.is_file())
+    Some(
+        platform::cli_candidates(p)?
+            .into_iter()
+            .filter(|x| x.is_absolute() && platform::is_executable(x))
+            .collect(),
+    )
 }
 fn run_profile(
     path: PathBuf,
     args: &[&str],
     seconds: u64,
     profile: Option<&str>,
-) -> Option<String> {
+) -> Option<(bool, String)> {
     let mut cmd = Command::new(&path);
+    platform::prepare(&mut cmd, &path);
     if let Some(name) = profile {
         let d = profile_dir(name)?;
         match name {
@@ -71,7 +70,12 @@ fn run_profile(
             _ => return None,
         }
     }
-    if path.ends_with("claude.exe") {
+    let named_claude = path
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("claude"));
+    if named_claude || profile.is_some_and(|p| p.starts_with("claude")) {
+        // Builds that honor TZ then report reset times without a regional zone.
+        cmd.env("TZ", "UTC");
         for k in [
             "DISABLE_TELEMETRY",
             "DISABLE_ERROR_REPORTING",
@@ -102,11 +106,7 @@ fn run_profile(
     });
     for _ in 0..seconds * 10 {
         if let Ok(Some(status)) = p.try_wait() {
-            return if status.success() {
-                reader.join().ok()?
-            } else {
-                None
-            };
+            return Some((status.success(), reader.join().ok()??));
         }
         thread::sleep(Duration::from_millis(100))
     }
