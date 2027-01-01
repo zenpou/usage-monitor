@@ -164,7 +164,10 @@ pub fn agy(j: &V) -> Option<V> {
                 .as_str()
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                 .map(|d| d.timestamp());
-            window(v["remaining_fraction"].as_f64().map(|x| 100. * (1. - x)), r)
+            // A full bucket can be reported as slightly more than 1.
+            let left = v["remaining_fraction"].as_f64();
+            let left = left.map(|x| if x <= 1.05 { x.min(1.) } else { x });
+            window(left.map(|x| 100. * (1. - x)), r)
         };
         rows[id] = row(w("5h"), w("weekly"), now(), "live");
     }
@@ -184,4 +187,22 @@ pub fn google() -> Option<V> {
     }
     let data = run(path, &["usage", "--json"], 24)?;
     agy(&serde_json::from_str(&data).ok()?)
+}
+
+#[test]
+fn agy_full_bucket_is_unused() {
+    let weekly = |fraction: V| {
+        let j = json!({"status":"SUCCESS","num_turns":0,"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[
+            {"window":"5h","remaining_fraction":0.68},
+            {"window":"weekly","remaining_fraction":fraction}
+        ]}]}}});
+        agy(&j).unwrap()["gemini"]["seven_day"]["used"].clone()
+    };
+    assert_eq!(weekly(json!(0.92067665)), 8);
+    assert_eq!(weekly(json!(1)), 0);
+    // Just after a refill the service can report slightly more than everything.
+    assert_eq!(weekly(json!(1.0004)), 0);
+    // Anything further off is not a fraction; showing nothing is safer than 0%.
+    assert!(weekly(json!(92.0)).is_null());
+    assert!(weekly(json!(-0.5)).is_null());
 }
