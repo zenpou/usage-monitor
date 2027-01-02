@@ -1,8 +1,13 @@
 #![windows_subsystem = "windows"]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod appearance;
+mod chart;
+#[cfg_attr(windows, path = "chart_window_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "chart_window_macos.rs")]
+mod chart_window;
 mod codex;
 mod engine;
+mod history;
 #[cfg_attr(windows, path = "platform_windows.rs")]
 #[cfg_attr(target_os = "macos", path = "platform_macos.rs")]
 mod platform;
@@ -251,7 +256,18 @@ fn collect(a: &V) -> Vec<V> {
     }
     out
 }
+/// Seconds between automatic readings.
+fn interval() -> i64 {
+    seconds(&read(CONFIG))
+}
+fn seconds(config: &V) -> i64 {
+    config["interval_seconds"]
+        .as_i64()
+        .unwrap_or(300)
+        .clamp(120, 86400)
+}
 fn cycle(once: bool) {
+    let mut recorder = history::Recorder::new();
     let mut last = V::Null;
     let mut due = std::collections::HashMap::<String, i64>::new();
     loop {
@@ -260,10 +276,7 @@ fn cycle(once: bool) {
                 due.clear();
                 last = c.clone();
             }
-            let interval = c["interval_seconds"]
-                .as_i64()
-                .unwrap_or(300)
-                .clamp(120, 86400);
+            let interval = seconds(&c);
             let force =
                 REFRESH.swap(false, Ordering::AcqRel) || PathBuf::from("refresh.request").exists();
             if force {
@@ -286,6 +299,7 @@ fn cycle(once: bool) {
                     )
                 }
             }
+            recorder.record(&out);
             let data = V::Array(out);
             if data != old || data != read("usage.json") {
                 let _ = save("usage.json", &data);
@@ -412,8 +426,11 @@ fn main() -> std::io::Result<()> {
         {
             rows.push(json!({"provider":provider,"name":name,"id":provider,"at":now(),"source":"demo","five_hour":{"used":f,"reset":now()+4400+i as i64*1700},"seven_day":{"used":w,"reset":now()+96700+i as i64*81000}}));
         }
+        rows[2]["group"] = json!("gemini");
+        rows[3]["group"] = json!("third");
+        history::write(&history::demo(&rows))?;
         save("usage.json", &V::Array(rows))?;
-        widget::show();
+        widget::show(env::args().any(|a| a == "--history"));
         return Ok(());
     }
     let once = env::args().any(|a| a == "--once");
@@ -441,7 +458,7 @@ fn main() -> std::io::Result<()> {
         thread::spawn(api);
     }
     thread::spawn(|| cycle(false));
-    widget::show();
+    widget::show(false);
     Ok(())
 }
 #[test]

@@ -12,10 +12,11 @@ mod windows_widget {
     use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
-        DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW,
-        EndPaint, FF_DONTCARE, FW_BOLD, FW_NORMAL, FillRect, HBRUSH, HDC, HFONT, HGDIOBJ,
-        InvalidateRect, MM_ANISOTROPIC, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode,
-        SetMapMode, SetTextColor, SetViewportExtEx, SetWindowExtEx, TRANSPARENT, UpdateWindow,
+        DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+        DeleteObject, DrawTextW, EndPaint, FF_DONTCARE, FW_BOLD, FW_NORMAL, FillRect, HBRUSH, HDC,
+        HFONT, HGDIOBJ, InvalidateRect, MM_ANISOTROPIC, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+        SelectObject, SetBkMode, SetMapMode, SetTextColor, SetViewportExtEx, SetWindowExtEx,
+        TRANSPARENT, UpdateWindow,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Shell::{
@@ -94,6 +95,7 @@ mod windows_widget {
         remember(w);
     }
     const CMD_AUTOSTART: u32 = 1014;
+    const CMD_HISTORY: u32 = 1015;
     const CMD_TOP: u32 = 1010;
     const CMD_FRAME: u32 = 1011;
     const CMD_SHOW: u32 = 1012;
@@ -227,7 +229,7 @@ mod windows_widget {
         STATE.get_or_init(|| Mutex::new(AppState::default()))
     }
 
-    fn wide(value: &str) -> Vec<u16> {
+    pub fn wide(value: &str) -> Vec<u16> {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
@@ -246,17 +248,18 @@ mod windows_widget {
         }
     }
 
-    fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
+    pub fn rgb(red: u8, green: u8, blue: u8) -> COLORREF {
         red as u32 | ((green as u32) << 8) | ((blue as u32) << 16)
     }
 
-    unsafe fn draw_text(
+    pub unsafe fn draw_text(
         hdc: HDC,
         value: &str,
         rect: &mut RECT,
         size: i32,
         color: COLORREF,
         bold: bool,
+        align: DRAW_TEXT_FORMAT,
     ) {
         let font_name = wide("Yu Gothic UI");
         let font: HFONT = CreateFontW(
@@ -288,7 +291,7 @@ mod windows_widget {
             value.as_ptr(),
             value.len().saturating_sub(1) as i32,
             rect,
-            DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            align | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
         SelectObject(hdc, old);
         if !font.is_null() {
@@ -411,6 +414,7 @@ mod windows_widget {
             23,
             rgb(240, 245, 252),
             true,
+            DT_LEFT,
         );
         let mut subtitle = RECT {
             left: 24,
@@ -425,6 +429,7 @@ mod windows_widget {
             12,
             rgb(153, 170, 190),
             false,
+            DT_LEFT,
         );
 
         for (left, label) in [
@@ -437,7 +442,7 @@ mod windows_widget {
                 right: left + 190,
                 bottom: 72,
             };
-            draw_text(hdc, label, &mut rect, 13, rgb(153, 170, 190), true);
+            draw_text(hdc, label, &mut rect, 13, rgb(153, 170, 190), true, DT_LEFT);
         }
         let app = state().lock().ok();
         let rows = app.as_ref().map(|app| app.rows.clone()).unwrap_or_default();
@@ -462,6 +467,7 @@ mod windows_widget {
                 17,
                 rgb(185, 214, 240),
                 true,
+                DT_LEFT,
             );
         }
         let mut y = 80;
@@ -474,7 +480,7 @@ mod windows_widget {
                 right: 208,
                 bottom: y + 24,
             };
-            draw_text(hdc, &row.name, &mut name, 15, color, true);
+            draw_text(hdc, &row.name, &mut name, 15, color, true, DT_LEFT);
             let mut source_rect = RECT {
                 left: 24,
                 top: y + 22,
@@ -482,7 +488,15 @@ mod windows_widget {
                 bottom: y + 42,
             };
             let hint = row.hint();
-            draw_text(hdc, &hint, &mut source_rect, 12, rgb(143, 157, 174), false);
+            draw_text(
+                hdc,
+                &hint,
+                &mut source_rect,
+                12,
+                rgb(143, 157, 174),
+                false,
+                DT_LEFT,
+            );
             let mut five = RECT {
                 left: 224,
                 top: y,
@@ -496,6 +510,7 @@ mod windows_widget {
                 15,
                 rgb(238, 243, 250),
                 true,
+                DT_LEFT,
             );
             let mut five_reset = RECT {
                 left: 298,
@@ -510,6 +525,7 @@ mod windows_widget {
                 13,
                 rgb(153, 170, 190),
                 false,
+                DT_LEFT,
             );
             bar(hdc, 224, y + 28, 167, row.five_hour.used, color);
             let mut week = RECT {
@@ -525,6 +541,7 @@ mod windows_widget {
                 15,
                 rgb(238, 243, 250),
                 true,
+                DT_LEFT,
             );
             let mut week_reset = RECT {
                 left: 490,
@@ -539,6 +556,7 @@ mod windows_widget {
                 13,
                 rgb(153, 170, 190),
                 false,
+                DT_LEFT,
             );
             bar(
                 hdc,
@@ -576,7 +594,15 @@ mod windows_widget {
                     right,
                     bottom: y + 53,
                 };
-                draw_text(hdc, &until(reset), &mut rect, 12, rgb(153, 170, 190), false);
+                draw_text(
+                    hdc,
+                    &until(reset),
+                    &mut rect,
+                    12,
+                    rgb(153, 170, 190),
+                    false,
+                    DT_LEFT,
+                );
             }
             y += 61;
         }
@@ -603,6 +629,7 @@ mod windows_widget {
             10,
             rgb(126, 141, 160),
             false,
+            DT_LEFT,
         );
         drop(app);
         if layered {
@@ -712,6 +739,7 @@ mod windows_widget {
                 .unwrap_or(99),
         );
         add(CMD_REFRESH, "今すぐ更新");
+        add(CMD_HISTORY, "使用率の推移を表示");
         add(CMD_SETTINGS, "設定ファイルを開く");
         add(
             CMD_HIDE,
@@ -837,6 +865,7 @@ mod windows_widget {
                 }
             }
             CMD_SHOW => reveal(hwnd),
+            CMD_HISTORY => crate::chart_window::open(),
             CMD_AUTOSTART => crate::toggle_autostart(),
             CMD_SWITCHER => toggle_switcher(hwnd),
             CMD_TOP | CMD_FRAME => {
@@ -992,7 +1021,7 @@ mod windows_widget {
         }
     }
 
-    pub fn show() {
+    pub fn show(chart: bool) {
         reload();
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(std::ptr::null());
@@ -1042,6 +1071,9 @@ mod windows_widget {
             }
             apply(hwnd, prefs["topmost"] == true, prefs["borderless"] != false);
             UpdateWindow(hwnd);
+            if chart {
+                crate::chart_window::open();
+            }
             let mut message = windows_sys::Win32::UI::WindowsAndMessaging::MSG::default();
             while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
                 TranslateMessage(&message);
@@ -1091,4 +1123,4 @@ mod windows_widget {
     }
 }
 
-pub use windows_widget::show;
+pub use windows_widget::{draw_text, rgb, show, wide};

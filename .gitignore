@@ -17,3 +17,5 @@ auth.json
 claude-blocked.json
 login.command
 login.status
+history.jsonl
+history.new

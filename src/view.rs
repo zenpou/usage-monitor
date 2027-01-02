@@ -12,6 +12,8 @@ pub struct Limit {
 #[derive(Clone, Default)]
 pub struct Row {
     pub id: String,
+    /// Separate quota within one account.
+    pub group: String,
     pub provider: String,
     pub name: String,
     pub five_hour: Limit,
@@ -52,6 +54,7 @@ pub fn rows(snapshot: &Value) -> Vec<Row> {
             Some(Row {
                 name: first([text(&item["name"]), provider.clone(), id.clone()])?,
                 id,
+                group: text(&item["group"]),
                 provider,
                 five_hour: limit(&item["five_hour"]),
                 seven_day: limit(&item["seven_day"]),

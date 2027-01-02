@@ -28,7 +28,7 @@ jobs:
       - run: sh scripts/bundle_macos.sh
       - name: Start the demo and take a screenshot
         run: |
-          "target/bundle/Usage Monitor.app/Contents/MacOS/usage-monitor" --demo &
+          "target/bundle/Usage Monitor.app/Contents/MacOS/usage-monitor" --demo --history &
           pid=$!
           sleep 5
           screencapture -x demo.png || true

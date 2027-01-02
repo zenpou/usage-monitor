@@ -4,6 +4,7 @@
 //! never receives credentials or provider responses.
 use crate::{
     appearance::{Appearance, COLORS, OPACITY, RADII},
+    chart_window::Chart,
     engine::{read, save},
     platform,
     view::{FIVE_HOURS, PAGE_ROWS, Row, WEEK, elapsed, pages, remaining, rows, until, used},
@@ -20,8 +21,8 @@ use objc2_app_kit::{
     NSFloatingWindowLevel, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage,
     NSLineBreakMode, NSMenu, NSMenuDelegate, NSMenuItem, NSMutableParagraphStyle,
     NSNormalWindowLevel, NSParagraphStyleAttributeName, NSStatusBar, NSStatusItem, NSStringDrawing,
-    NSVariableStatusItemLength, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSTextAlignment, NSVariableStatusItemLength, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSDictionary, NSNotification, NSPoint, NSRect, NSSize, NSString, NSTimer, ns_string,
@@ -46,6 +47,7 @@ const PREVIOUS: isize = 1005;
 const NEXT: isize = 1006;
 const TOP: isize = 1010;
 const AUTOSTART: isize = 1014;
+const HISTORY: isize = 1015;
 const LOGIN: isize = 2000;
 const LOGIN_BROWSER: isize = 2100;
 const ADD_CODEX: isize = 3001;
@@ -60,12 +62,38 @@ fn prefs() -> Value {
     let p = read("widget.json");
     if p.is_object() { p } else { json!({}) }
 }
-fn rgb([r, g, b]: [u8; 3], alpha: f64) -> Retained<NSColor> {
+pub fn rgb([r, g, b]: [u8; 3], alpha: f64) -> Retained<NSColor> {
     let c = |v: u8| v as f64 / 255.;
     NSColor::colorWithSRGBRed_green_blue_alpha(c(r), c(g), c(b), alpha)
 }
-fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+}
+
+pub fn draw_text(s: &str, area: NSRect, size: f64, color: [u8; 3], bold: bool, right: bool) {
+    let font = if bold {
+        NSFont::boldSystemFontOfSize(size)
+    } else {
+        NSFont::systemFontOfSize(size)
+    };
+    let style = NSMutableParagraphStyle::new();
+    style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    if right {
+        style.setAlignment(NSTextAlignment::Right);
+    }
+    let color = rgb(color, 1.);
+    // SAFETY: each attribute key is paired with the object type AppKit documents for it.
+    unsafe {
+        let attributes = NSDictionary::<NSString, AnyObject>::from_slices(
+            &[
+                NSFontAttributeName,
+                NSForegroundColorAttributeName,
+                NSParagraphStyleAttributeName,
+            ],
+            &[font.as_ref(), color.as_ref(), style.as_ref()],
+        );
+        NSString::from_str(s).drawInRect_withAttributes(area, Some(&attributes));
+    }
 }
 
 /// Maps the fixed 634 x 490 layout to the current size of the view.
@@ -79,32 +107,8 @@ impl Canvas {
     }
     fn text(&self, s: &str, (x, y, w): (f64, f64, f64), size: f64, color: [u8; 3], bold: bool) {
         let size = size * self.x.min(self.y);
-        let font = if bold {
-            NSFont::boldSystemFontOfSize(size)
-        } else {
-            NSFont::systemFontOfSize(size)
-        };
-        let style = NSMutableParagraphStyle::new();
-        style.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let color = rgb(color, 1.);
-        // SAFETY: each attribute key is paired with the object type AppKit documents for it.
-        unsafe {
-            let attributes = NSDictionary::<NSString, AnyObject>::from_slices(
-                &[
-                    NSFontAttributeName,
-                    NSForegroundColorAttributeName,
-                    NSParagraphStyleAttributeName,
-                ],
-                &[font.as_ref(), color.as_ref(), style.as_ref()],
-            );
-            NSString::from_str(s).drawInRect_withAttributes(
-                NSRect::new(
-                    NSPoint::new(x * self.x, y * self.y),
-                    NSSize::new(w * self.x, size * 1.6),
-                ),
-                Some(&attributes),
-            );
-        }
+        let area = rect(x * self.x, y * self.y, w * self.x, size * 1.6);
+        draw_text(s, area, size, color, bold, false);
     }
     fn bar(&self, x: f64, y: f64, w: f64, used: Option<i64>, color: [u8; 3]) {
         rgb([50, 59, 72], 1.).setFill();
@@ -212,6 +216,7 @@ fn draw(size: NSSize, rows: &[Row], page: usize) {
 struct State {
     window: OnceCell<Retained<NSWindow>>,
     status: OnceCell<Retained<NSStatusItem>>,
+    chart: OnceCell<Chart>,
     rows: RefCell<Vec<Row>>,
     page: Cell<usize>,
 }
@@ -289,6 +294,9 @@ define_class!(
         #[unsafe(method(tick:))]
         fn tick(&self, _timer: &NSTimer) {
             self.reload();
+            if let Some(chart) = self.ivars().chart.get() {
+                chart.tick();
+            }
         }
         #[unsafe(method(command:))]
         fn command(&self, item: &NSMenuItem) {
@@ -328,6 +336,10 @@ impl Controller {
         p["topmost"] = json!(w.level() == NSFloatingWindowLevel);
         p["visible"] = json!(w.isVisible());
         let _ = save("widget.json", &p);
+    }
+    fn chart(&self) {
+        let mtm = self.mtm();
+        self.ivars().chart.get_or_init(|| Chart::new(mtm)).show();
     }
     fn set_visible(&self, on: bool) {
         if on {
@@ -383,6 +395,7 @@ impl Controller {
         let w = self.window();
         let shown = w.isVisible();
         add(REFRESH, "今すぐ更新", false);
+        add(HISTORY, "使用率の推移を表示", false);
         add(
             TOGGLE,
             if shown {
@@ -477,6 +490,7 @@ impl Controller {
                 self.reload();
             }
             SETTINGS => crate::settings(),
+            HISTORY => self.chart(),
             TOGGLE => self.set_visible(!self.window().isVisible()),
             EXIT => NSApplication::sharedApplication(self.mtm()).terminate(None),
             PREVIOUS => {
@@ -526,7 +540,7 @@ fn saved_size(p: &Value) -> NSSize {
     )
 }
 
-pub fn show() {
+pub fn show(chart: bool) {
     let mtm = MainThreadMarker::new().expect("the widget runs on the main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -603,6 +617,9 @@ pub fn show() {
     controller.reload();
     if p["visible"] != false {
         window.orderFrontRegardless();
+    }
+    if chart {
+        controller.chart();
     }
     // SAFETY: `tick:` takes the timer; the run loop keeps the timer and its target alive.
     let _timer = unsafe {

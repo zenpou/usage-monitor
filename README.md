@@ -48,9 +48,15 @@ Windows 版は未署名、macOS 版は Apple の公証を受けていません�
 
 端末ごとのログの合計ではなく、各 CLI が返す契約の値を表示します。取得不能は未使用を意味しません。
 
+## 使用率の推移
+
+右クリックの「使用率の推移を表示」で、アカウントごとの5時間枠と週間枠の使用率をグラフで確認できます。期間は24時間・7日・30日から選べます。カーソルを合わせると、その時点の値を表示します。
+
+記録はこの機能がある版を起動してから始まり、それ以前の推移は表示できません。アプリを終了している間や取得に失敗した間は空白になります。記録するのは時刻、アカウントの id、使用率だけで、history.jsonl に90日分を保存します。消すには、アプリを終了してこのファイルを削除します。表示は使用率（%）で、トークン数ではありません。
+
 ## 保存先とローカル連携
 
-Windows は %LOCALAPPDATA%\UsageMonitorPublic、macOS は ~/Library/Application Support/UsageMonitor に accounts.json、widget.json、usage.json と profiles を保存します。profiles は CLI 認証情報を含むことがあります。このディレクトリを共有・コミットしないでください。登録行を消しても認証データは残ります。CLI は各提供元と通信します。
+Windows は %LOCALAPPDATA%\UsageMonitorPublic、macOS は ~/Library/Application Support/UsageMonitor に accounts.json、widget.json、usage.json、history.jsonl と profiles を保存します。profiles は CLI 認証情報を含むことがあります。このディレクトリを共有・コミットしないでください。登録行を消しても認証データは残ります。CLI は各提供元と通信します。
 
 通常は5分間隔。accounts.json の interval_seconds で変更できます。API は既定で無効です。api を true にして再起動すると 127.0.0.1:17842 で待ち受けます。GET /api/v1/usage、/api/v1/accounts、/api/v1/health には Authorization: Bearer <api.key の内容> が必要です。キーをスキンに埋め込まず、Rainmeter では usage.json の読み取りを推奨します。表示名には個人情報を含めないでください。
 
